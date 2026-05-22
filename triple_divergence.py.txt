@@ -1,0 +1,72 @@
+import ccxt
+import pandas as pd
+import numpy as np
+import ta
+import time
+
+exchange = ccxt.coinex({
+    'apiKey': 'D3FC408C9B354D4C90D2B46A04AC3578',
+    'secret': 'BE39564E385D1C20BA99B79B71664C637913C59320F37773',
+})
+
+symbols = ['BTC/USDT','ETH/USDT','SOL/USDT','XRP/USDT','DOGE/USDT','SHIB/USDT','PEPE/USDT','WIF/USDT','BONK/USDT','MATIC/USDT']
+
+def get_data(sym):
+    d = exchange.fetch_ohlcv(sym, '1h', 100)
+    df = pd.DataFrame(d, columns=['t','o','h','l','c','v'])
+    df['t'] = pd.to_datetime(df['t'], unit='ms')
+    return df
+
+def calc_ind(df):
+    df['rsi'] = ta.momentum.RSIIndicator(df['c'], 14).rsi()
+    df['ema20'] = ta.trend.EMAIndicator(df['c'], 20).ema_indicator()
+    macd = ta.trend.MACD(df['c'])
+    df['macd'] = macd.macd_diff()
+    stoch = ta.momentum.StochasticOscillator(df['h'], df['l'], df['c'])
+    df['stoch'] = stoch.stoch()
+    return df
+
+def div(df, col):
+    p = df['c'].iloc[-1]
+    ind = df[col].iloc[-1]
+    mp = df['c'].iloc[-10:].idxmin()
+    mi = df[col].iloc[-10:].idxmin()
+    if mp == df.index[-1] and mi < df.index[-1] and df[col].iloc[mi] < ind:
+        return 1
+    return 0
+
+def score(df):
+    df = calc_ind(df)
+    s = (div(df,'rsi')*10) + (div(df,'macd')*10) + (div(df,'stoch')*10)
+    if df['rsi'].iloc[-1] < 30: s += 5
+    if df['c'].iloc[-1] > df['ema20'].iloc[-1]: s += 5
+    return s
+
+def trade():
+    bal = exchange.fetch_balance()
+    usdt = bal['USDT']['free']
+    print(f"USDT: {usdt:.2f}")
+    ops = exchange.fetch_open_orders()
+    if len(ops) >= 3:
+        print("Max trades")
+        return
+    for sym in symbols:
+        df = get_data(sym)
+        if df is None or len(df) < 30: continue
+        sc = score(df)
+        print(f"{sym}: {sc}")
+        if sc >= 20:
+            amt = 5.0 if sc >= 30 else 3.5 if sc >= 20 else 2.0
+            amt = min(amt, usdt)
+            if amt >= 2.0:
+                p = exchange.fetch_ticker(sym)['last']
+                try:
+                    exchange.create_market_buy_order(sym, amt/p)
+                    print(f"✅ {sym} {amt:.2f} USDT")
+                except Exception as e:
+                    print(f"❌ {sym}: {e}")
+
+print("Robot started.")
+while True:
+    trade()
+    time.sleep(300)
